@@ -2,9 +2,13 @@ import { ipcRenderer, contextBridge } from 'electron'
 
 export type UpscaleFileOptions = {
   filePath: string
+  engine: 'metal' | 'topaz' | 'realesrgan'
   width?: number | null
   height?: number | null
   codec?: string
+  topazModel?: string
+  realesrganScale?: 2 | 3 | 4
+  realesrganModel?: string
 }
 
 // --------- Expose some API to the Renderer process ---------
@@ -41,6 +45,12 @@ contextBridge.exposeInMainWorld('superscaler', {
     ipcRenderer.invoke('resolve-fx-upscale') as Promise<
       { ok: true; path: string } | { ok: false; error: string }
     >,
+  resolveEngines: () =>
+    ipcRenderer.invoke('resolve-engines') as Promise<{
+      metal: string | null
+      realesrgan: string | null
+      topaz: { ffmpeg: string; appRoot: string; modelsDir: string } | null
+    }>,
   upscaleFile: (opts: UpscaleFileOptions) =>
     ipcRenderer.invoke('upscale-file', opts) as Promise<{
       ok: boolean
@@ -55,6 +65,12 @@ contextBridge.exposeInMainWorld('superscaler', {
       cb(data)
     ipcRenderer.on('upscale-log', listener)
     return () => ipcRenderer.off('upscale-log', listener)
+  },
+  onUpscaleProgress: (cb: (data: { filePath: string; percent: number }) => void) => {
+    const listener = (_: Electron.IpcRendererEvent, data: { filePath: string; percent: number }) =>
+      cb(data)
+    ipcRenderer.on('upscale-progress', listener)
+    return () => ipcRenderer.off('upscale-progress', listener)
   },
 })
 

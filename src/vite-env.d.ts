@@ -11,11 +11,20 @@ interface Window {
     resolveFxUpscale: () => Promise<
       { ok: true; path: string } | { ok: false; error: string }
     >
+    resolveEngines: () => Promise<{
+      metal: string | null
+      realesrgan: string | null
+      topaz: { ffmpeg: string; appRoot: string; modelsDir: string } | null
+    }>
     upscaleFile: (opts: {
       filePath: string
+      engine: 'metal' | 'topaz' | 'realesrgan'
       width?: number | null
       height?: number | null
       codec?: string
+      topazModel?: string
+      realesrganScale?: 2 | 3 | 4
+      realesrganModel?: string
     }) => Promise<{
       ok: boolean
       code: number
@@ -25,5 +34,6 @@ interface Window {
     }>
     cancelUpscale: () => Promise<void>
     onUpscaleLog: (cb: (data: { filePath: string; chunk: string }) => void) => () => void
+    onUpscaleProgress: (cb: (data: { filePath: string; percent: number }) => void) => () => void
   }
 }

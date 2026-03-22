@@ -55,8 +55,15 @@ export default function App() {
   const [widthStr, setWidthStr] = useState('3840')
   const [heightStr, setHeightStr] = useState('2160')
   const [codec, setCodec] = useState<'hevc' | 'prores' | 'h264'>('hevc')
-  const [fxPath, setFxPath] = useState<string | null>(null)
-  const [fxError, setFxError] = useState<string | null>(null)
+  const [engine, setEngine] = useState<'metal' | 'topaz' | 'realesrgan'>('metal')
+  const [topazModel, setTopazModel] = useState('prob-4')
+  const [realesrganScale, setRealesrganScale] = useState<2 | 3 | 4>(2)
+  const [realesrganModel, setRealesrganModel] = useState('realesrgan-x4plus')
+  const [engines, setEngines] = useState<{
+    metal: string | null
+    realesrgan: string | null
+    topaz: { ffmpeg: string; appRoot: string; modelsDir: string } | null
+  } | null>(null)
   const [isRunning, setIsRunning] = useState(false)
   const [progress, setProgress] = useState<
     | { kind: 'idle' }
@@ -70,29 +77,41 @@ export default function App() {
   >({ kind: 'idle' })
   const abortRef = useRef(false)
   const progressParseBuf = useRef('')
+  const engineForLogRef = useRef<'metal' | 'topaz' | 'realesrgan'>('metal')
+  const enginesInitRef = useRef(false)
 
-  const refreshFx = useCallback(async () => {
-    const r = await sc().resolveFxUpscale()
-    if (r.ok) {
-      setFxPath(r.path)
-      setFxError(null)
-    } else {
-      setFxPath(null)
-      setFxError(r.error)
+  const refreshEngines = useCallback(async () => {
+    const e = await sc().resolveEngines()
+    setEngines(e)
+    if (!enginesInitRef.current) {
+      enginesInitRef.current = true
+      if (e.realesrgan) setEngine('realesrgan')
+      else if (e.topaz) setEngine('topaz')
+      else if (e.metal) setEngine('metal')
+      else setEngine('metal')
     }
   }, [])
 
   useEffect(() => {
-    void refreshFx()
-  }, [refreshFx])
+    void refreshEngines()
+  }, [refreshEngines])
 
   useEffect(() => {
     return sc().onUpscaleLog(({ chunk }) => {
+      if (engineForLogRef.current !== 'metal') return
       progressParseBuf.current = (progressParseBuf.current + chunk).slice(-16000)
       const p = extractLastPercent(progressParseBuf.current)
       if (p == null) return
       setProgress((prev) =>
         prev.kind === 'running' ? { ...prev, currentFilePercent: p } : prev,
+      )
+    })
+  }, [])
+
+  useEffect(() => {
+    return sc().onUpscaleProgress(({ percent }) => {
+      setProgress((prev) =>
+        prev.kind === 'running' ? { ...prev, currentFilePercent: percent } : prev,
       )
     })
   }, [])
@@ -170,8 +189,13 @@ export default function App() {
   const selectNone = () => setSelected(new Set())
 
   const runBatch = async () => {
-    if (!fxPath || isRunning) return
+    const canRun =
+      (engine === 'realesrgan' && engines?.realesrgan) ||
+      (engine === 'topaz' && engines?.topaz) ||
+      (engine === 'metal' && engines?.metal)
+    if (!canRun || isRunning) return
     abortRef.current = false
+    engineForLogRef.current = engine
 
     const w = parseOptionalInt(widthStr)
     const h = parseOptionalInt(heightStr)
@@ -214,9 +238,13 @@ export default function App() {
 
       const result = await sc().upscaleFile({
         filePath: item.path,
+        engine,
         width: w,
         height: h,
         codec,
+        topazModel: engine === 'topaz' ? topazModel : undefined,
+        realesrganScale: engine === 'realesrgan' ? realesrganScale : undefined,
+        realesrganModel: engine === 'realesrgan' ? realesrganModel : undefined,
       })
 
       if (result.ok) {
@@ -294,7 +322,9 @@ export default function App() {
           <div>
             <h1 className="text-3xl font-semibold tracking-tight text-white">Superscaler</h1>
             <p className="mt-1 max-w-xl text-sm text-zinc-400">
-              Batch queue for{' '}
+              <strong className="text-zinc-300">Real-ESRGAN</strong> (free, local, neural) is the default when installed.
+              Optional:{' '}
+              <strong className="text-zinc-300">Topaz Video AI</strong> (paid, licensed) or fast{' '}
               <a
                 className="text-amber-400/90 underline decoration-amber-500/30 underline-offset-2 hover:text-amber-300"
                 href="https://github.com/finnvoor/fx-upscale"
@@ -302,18 +332,31 @@ export default function App() {
                 rel="noreferrer"
               >
                 fx-upscale
-              </a>
-              — uses Apple&apos;s <strong className="text-zinc-300">MetalFX spatial scaler</strong> (GPU upscaling, not
-              generative AI). It resizes frames cleanly but does not invent new detail; for neural upscaling
-              you&apos;d use something like Topaz Video AI or Real-ESRGAN. Outputs go next to each file with &quot;
-              Upscaled&quot; in the name.
+              </a>{' '}
+              (MetalFX, not AI). Outputs use &quot;… Upscaled&quot; next to each source file.
             </p>
           </div>
-          <div className="text-right text-xs text-zinc-500">
-            {fxPath ? (
-              <span className="text-emerald-400/90">fx-upscale: {fxPath}</span>
+          <div className="max-w-md text-right text-xs leading-relaxed text-zinc-500">
+            {engines ? (
+              <>
+                {engines.realesrgan ? (
+                  <div className="text-emerald-400/90">Real-ESRGAN: {engines.realesrgan}</div>
+                ) : (
+                  <div className="text-amber-600/90">Real-ESRGAN binary missing (vendor/realesrgan)</div>
+                )}
+                {engines.topaz ? (
+                  <div className="mt-1 text-emerald-400/90">Topaz: {engines.topaz.ffmpeg}</div>
+                ) : (
+                  <div className="mt-1 text-zinc-600">Topaz not in /Applications</div>
+                )}
+                {engines.metal ? (
+                  <div className="mt-1 text-emerald-400/80">Metal: {engines.metal}</div>
+                ) : (
+                  <div className="mt-1 text-zinc-600">fx-upscale not on PATH</div>
+                )}
+              </>
             ) : (
-              <span className="text-rose-400/90">{fxError ?? 'Checking…'}</span>
+              <span>Checking engines…</span>
             )}
           </div>
         </header>
@@ -363,10 +406,73 @@ export default function App() {
                 None
               </button>
               <span className="text-zinc-600">·</span>
-              <button type="button" onClick={() => void refreshFx()} className="text-zinc-400 hover:text-white">
-                Refresh tool
+              <button type="button" onClick={() => void refreshEngines()} className="text-zinc-400 hover:text-white">
+                Refresh engines
               </button>
             </div>
+          </div>
+
+          <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+            <label className="flex flex-col gap-1 text-xs text-zinc-400">
+              Engine
+              <select
+                value={engine}
+                onChange={(e) =>
+                  setEngine(e.target.value as 'metal' | 'topaz' | 'realesrgan')
+                }
+                disabled={isRunning}
+                className="rounded-lg border border-white/10 bg-zinc-950/80 px-3 py-2 text-sm text-white focus:border-amber-500/50 focus:outline-none"
+              >
+                <option value="realesrgan">
+                  Real-ESRGAN (free, neural){!engines?.realesrgan ? ' — not installed' : ''}
+                </option>
+                <option value="topaz">
+                  Topaz Video AI (neural){!engines?.topaz ? ' — not installed' : ''}
+                </option>
+                <option value="metal">
+                  fx-upscale / MetalFX{!engines?.metal ? ' — not installed' : ''}
+                </option>
+              </select>
+            </label>
+            {engine === 'realesrgan' && (
+              <>
+                <label className="flex flex-col gap-1 text-xs text-zinc-400">
+                  Neural scale
+                  <select
+                    value={realesrganScale}
+                    onChange={(e) => setRealesrganScale(Number(e.target.value) as 2 | 3 | 4)}
+                    disabled={isRunning}
+                    className="rounded-lg border border-white/10 bg-zinc-950/80 px-3 py-2 text-sm text-white focus:border-amber-500/50 focus:outline-none"
+                  >
+                    <option value={2}>2×</option>
+                    <option value={3}>3×</option>
+                    <option value={4}>4×</option>
+                  </select>
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-zinc-400 sm:col-span-2">
+                  Real-ESRGAN model id
+                  <input
+                    value={realesrganModel}
+                    onChange={(e) => setRealesrganModel(e.target.value)}
+                    placeholder="realesrgan-x4plus"
+                    disabled={isRunning}
+                    className="rounded-lg border border-white/10 bg-zinc-950/80 px-3 py-2 font-mono text-sm text-white placeholder:text-zinc-600 focus:border-amber-500/50 focus:outline-none"
+                  />
+                </label>
+              </>
+            )}
+            {engine === 'topaz' && (
+              <label className="flex flex-col gap-1 text-xs text-zinc-400 sm:col-span-2">
+                Topaz model id
+                <input
+                  value={topazModel}
+                  onChange={(e) => setTopazModel(e.target.value)}
+                  placeholder="e.g. prob-4, iris-4"
+                  disabled={isRunning}
+                  className="rounded-lg border border-white/10 bg-zinc-950/80 px-3 py-2 font-mono text-sm text-white placeholder:text-zinc-600 focus:border-amber-500/50 focus:outline-none"
+                />
+              </label>
+            )}
           </div>
 
           <div className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -405,9 +511,13 @@ export default function App() {
             </label>
             <div className="flex flex-col justify-end gap-2 text-xs text-zinc-500">
               <p>
-                Default is <strong className="text-zinc-300">3840×2160</strong> (4K UHD). Clear both fields for a{' '}
-                <strong className="text-zinc-300">2×</strong> upscale, or set one dimension to scale proportionally.
-                Re-running removes the previous &quot;… Upscaled&quot; file in that folder so the job can write again.
+                Default is <strong className="text-zinc-300">3840×2160</strong> (4K UHD). Real-ESRGAN uses the scale
+                factor above, then optionally scales to these dimensions. Clear both dimensions to skip the final
+                resize. Neural weights ship in <code className="text-zinc-400">vendor/realesrgan/models</code> (see{' '}
+                <code className="text-zinc-400">vendor/realesrgan/VENDOR.md</code>). You still need{' '}
+                <strong className="text-zinc-300">ffmpeg</strong> on PATH (<code className="text-zinc-500">brew install ffmpeg</code>
+                ). Optional env <code className="text-zinc-400">REALESRGAN_MODELS</code> overrides the models folder.
+                Re-running overwrites prior outputs.
               </p>
             </div>
           </div>
@@ -424,7 +534,13 @@ export default function App() {
             <div className="flex gap-2">
               <button
                 type="button"
-                disabled={!fxPath || isRunning || queue.length === 0}
+                disabled={
+                  isRunning ||
+                  queue.length === 0 ||
+                  (engine === 'realesrgan' && !engines?.realesrgan) ||
+                  (engine === 'topaz' && !engines?.topaz) ||
+                  (engine === 'metal' && !engines?.metal)
+                }
                 onClick={() => void runBatch()}
                 className="rounded-xl bg-amber-500/90 px-5 py-2 text-sm font-semibold text-zinc-950 shadow hover:bg-amber-400 disabled:opacity-40"
               >
@@ -455,8 +571,7 @@ export default function App() {
                 {queue.length === 0 ? (
                   <tr>
                     <td colSpan={4} className="px-4 py-12 text-center text-zinc-500">
-                      Add a folder of episodes or pick individual files. Only .mp4, .m4v, and .mov are supported by
-                      fx-upscale.
+                      Add a folder of episodes or pick individual files. Only .mp4, .m4v, and .mov are supported.
                     </td>
                   </tr>
                 ) : (
@@ -475,7 +590,7 @@ export default function App() {
                         <div className="mt-0.5 break-all text-xs text-zinc-500">{row.path}</div>
                         {!row.supported && (
                           <div className="mt-1 text-xs text-amber-400/90">
-                            Not supported by fx-upscale (use mp4/mov/m4v).
+                            Not supported (use mp4/mov/m4v).
                           </div>
                         )}
                       </td>

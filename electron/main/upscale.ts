@@ -5,6 +5,8 @@ import { promisify } from 'node:util'
 import { readdir, access, unlink } from 'node:fs/promises'
 import { constants as fsConstants } from 'node:fs'
 import path from 'node:path'
+import { findTopazBundle, runTopazUpscale, sanitizeTopazModel } from './topaz'
+import { findRealEsrganNcnn, runRealEsrganPipeline } from './realesrgan-pipeline'
 
 const execFileAsync = promisify(execFile)
 
@@ -12,6 +14,11 @@ const VIDEO_EXT = new Set(['.mp4', '.m4v', '.mov'])
 const FX_SUPPORTED = new Set(['.mp4', '.m4v', '.mov'])
 
 let activeProcess: ChildProcess | null = null
+let pipelineAborted = false
+
+function assignActiveProcess(c: ChildProcess | null) {
+  activeProcess = c
+}
 
 async function findFxUpscale(): Promise<string | null> {
   try {
@@ -33,12 +40,6 @@ async function findFxUpscale(): Promise<string | null> {
   return null
 }
 
-/**
- * fx-upscale refuses to run if the output file already exists (outputURLAlreadyExists).
- * It writes "{basename} Upscaled{ext}" — see URL+renamed in fx-upscale — and may use
- * ".mov" instead when encoding ProRes from non-.mov sources (UpscalingExportSession).
- * Remove likely outputs so re-runs and codec switches succeed.
- */
 async function unlinkIfExists(filePath: string): Promise<void> {
   try {
     await unlink(filePath)
@@ -48,17 +49,14 @@ async function unlinkIfExists(filePath: string): Promise<void> {
   }
 }
 
-async function removeFxUpscaleOutputsIfPresent(inputPath: string): Promise<void> {
+/** Remove likely &quot;… Upscaled&quot; outputs (any common extension) before re-run. */
+async function removeUpscaledOutputsIfPresent(inputPath: string): Promise<void> {
   const dir = path.dirname(inputPath)
   const ext = path.extname(inputPath)
   const stem = path.basename(inputPath, ext)
   const base = `${stem} Upscaled`
-  const candidates = [path.join(dir, `${base}${ext}`)]
-  if (ext.toLowerCase() !== '.mov') {
-    candidates.push(path.join(dir, `${base}.mov`))
-  }
-  for (const p of candidates) {
-    await unlinkIfExists(p)
+  for (const e of ['.mp4', '.mov', '.m4v']) {
+    await unlinkIfExists(path.join(dir, `${base}${e}`))
   }
 }
 
@@ -115,37 +113,95 @@ export function registerUpscaleIpc() {
     }
   })
 
+  ipcMain.handle('resolve-engines', async () => {
+    const metal = await findFxUpscale()
+    const topaz = await findTopazBundle()
+    const realesrgan = await findRealEsrganNcnn()
+    return {
+      metal,
+      realesrgan,
+      topaz: topaz
+        ? { ffmpeg: topaz.ffmpeg, appRoot: topaz.appRoot, modelsDir: topaz.modelsDir }
+        : null,
+    }
+  })
+
   ipcMain.handle(
     'upscale-file',
     async (
       event,
       opts: {
         filePath: string
+        engine: 'metal' | 'topaz' | 'realesrgan'
         width?: number | null
         height?: number | null
         codec?: string
+        topazModel?: string
+        realesrganScale?: 2 | 3 | 4
+        realesrganModel?: string
       },
     ) => {
-      const { filePath, width, height, codec } = opts
-      const bin = await findFxUpscale()
-      if (!bin) {
-        return {
-          ok: false as const,
-          code: -1,
-          error: 'fx-upscale not found',
-          stdout: '',
-          stderr: '',
-        }
-      }
+      const { filePath, width, height, codec = 'hevc', engine, topazModel } = opts
+      pipelineAborted = false
 
       try {
-        await removeFxUpscaleOutputsIfPresent(filePath)
+        await removeUpscaledOutputsIfPresent(filePath)
       } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e)
         return {
           ok: false as const,
           code: -1,
           error: `Could not remove existing output: ${msg}`,
+          stdout: '',
+          stderr: '',
+        }
+      }
+
+      if (engine === 'realesrgan') {
+        return runRealEsrganPipeline({
+          event,
+          filePath,
+          codec,
+          scale: opts.realesrganScale ?? 2,
+          model: opts.realesrganModel ?? 'realesrgan-x4plus',
+          targetWidth: width ?? null,
+          targetHeight: height ?? null,
+          assignActive: assignActiveProcess,
+          isAborted: () => pipelineAborted,
+        })
+      }
+
+      if (engine === 'topaz') {
+        const bundle = await findTopazBundle()
+        if (!bundle) {
+          return {
+            ok: false as const,
+            code: -1,
+            error:
+              'Topaz Video AI not found. Install it from topazlabs.com (bundled ffmpeg is required).',
+            stdout: '',
+            stderr: '',
+          }
+        }
+        const model = sanitizeTopazModel(topazModel ?? 'prob-4')
+        return runTopazUpscale({
+          event,
+          bundle,
+          filePath,
+          width: width ?? null,
+          height: height ?? null,
+          codec,
+          topazModel: model,
+          assignActive: assignActiveProcess,
+        })
+      }
+
+      const bin = await findFxUpscale()
+      if (!bin) {
+        return {
+          ok: false as const,
+          code: -1,
+          error: 'fx-upscale not found',
           stdout: '',
           stderr: '',
         }
@@ -225,6 +281,7 @@ export function registerUpscaleIpc() {
   )
 
   ipcMain.handle('cancel-upscale', () => {
+    pipelineAborted = true
     if (activeProcess) {
       activeProcess.kill('SIGTERM')
       activeProcess = null

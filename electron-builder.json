@@ -9,6 +9,15 @@
     "dist-electron",
     "dist"
   ],
+  "extraResources": [
+    {
+      "from": "vendor/realesrgan",
+      "to": "realesrgan",
+      "filter": [
+        "**/*"
+      ]
+    }
+  ],
   "mac": {
     "artifactName": "${productName}_${version}.${ext}",
     "target": [
