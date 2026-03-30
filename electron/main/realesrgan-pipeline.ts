@@ -137,6 +137,43 @@ function parseFfmpegTimeToSeconds(line: string): number | null {
   return parseInt(m[1], 10) * 3600 + parseInt(m[2], 10) * 60 + parseFloat(m[3])
 }
 
+/** Common SR weakness: oversmooth + banding → reads as “no depth”. Mitigate with deband + local contrast + grain. */
+export const REALESRGAN_RESTORATION_PRESETS = {
+  none: { deband: 0, unsharp: 0, grain: 0 },
+  subtle: { deband: 0.75, unsharp: 0.45, grain: 10 },
+  film: { deband: 1.05, unsharp: 0.36, grain: 18 },
+  depth: { deband: 0.6, unsharp: 0.72, grain: 5 },
+} as const
+
+export type RealesrganRestorationPreset = keyof typeof REALESRGAN_RESTORATION_PRESETS
+
+function buildEncodeVideoFilter(opts: {
+  targetWidth: number | null
+  targetHeight: number | null
+  restoration: { deband: number; unsharp: number; grain: number }
+}): string {
+  const { targetWidth: tw, targetHeight: th, restoration: r } = opts
+  const parts: string[] = []
+
+  if (tw != null && th != null && tw > 0 && th > 0) {
+    parts.push(`scale=${tw}:${th}:flags=lanczos`)
+  }
+  if (r.deband > 0) {
+    const strength = Math.min(2.2, 0.52 + r.deband * 0.55)
+    parts.push(`gradfun=strength=${strength}:radius=18`)
+  }
+  if (r.unsharp > 0) {
+    const a = Math.min(1.55, r.unsharp)
+    parts.push(`unsharp=5:5:${a}:5:5:0.0`)
+  }
+  if (r.grain > 0) {
+    const g = Math.min(90, Math.round(r.grain))
+    parts.push(`noise=alls=${g}:allf=u`)
+  }
+  parts.push('format=yuv420p')
+  return parts.join(',')
+}
+
 export async function runRealEsrganPipeline(opts: {
   event: IpcMainInvokeEvent
   filePath: string
@@ -145,6 +182,7 @@ export async function runRealEsrganPipeline(opts: {
   model: string
   targetWidth: number | null
   targetHeight: number | null
+  restorationPreset?: RealesrganRestorationPreset
   assignActive: (c: ChildProcess | null) => void
   isAborted: () => boolean
 }): Promise<{ ok: boolean; code: number; error?: string; stdout: string; stderr: string }> {
@@ -156,6 +194,7 @@ export async function runRealEsrganPipeline(opts: {
     model,
     targetWidth,
     targetHeight,
+    restorationPreset = 'none',
     assignActive,
     isAborted,
   } = opts
@@ -359,10 +398,13 @@ export async function runRealEsrganPipeline(opts: {
     const venc = videoEncodeArgs(codec === 'prores' ? 'prores' : codec === 'h264' ? 'h264' : 'hevc')
     const upPattern = path.join(framesOut, 'frame_%08d.png')
 
-    let vf = 'format=yuv420p'
-    if (targetWidth != null && targetHeight != null && targetWidth > 0 && targetHeight > 0) {
-      vf = `scale=${targetWidth}:${targetHeight}:flags=lanczos,${vf}`
-    }
+    const rest =
+      REALESRGAN_RESTORATION_PRESETS[restorationPreset] ?? REALESRGAN_RESTORATION_PRESETS.none
+    const vf = buildEncodeVideoFilter({
+      targetWidth,
+      targetHeight,
+      restoration: rest,
+    })
 
     const encArgs = [
       '-y',

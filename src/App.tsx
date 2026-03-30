@@ -59,6 +59,9 @@ export default function App() {
   const [topazModel, setTopazModel] = useState('prob-4')
   const [realesrganScale, setRealesrganScale] = useState<2 | 3 | 4>(2)
   const [realesrganModel, setRealesrganModel] = useState('realesrgan-x4plus')
+  const [realesrganRestoration, setRealesrganRestoration] = useState<
+    'none' | 'subtle' | 'film' | 'depth'
+  >('none')
   const [engines, setEngines] = useState<{
     metal: string | null
     realesrgan: string | null
@@ -245,6 +248,8 @@ export default function App() {
         topazModel: engine === 'topaz' ? topazModel : undefined,
         realesrganScale: engine === 'realesrgan' ? realesrganScale : undefined,
         realesrganModel: engine === 'realesrgan' ? realesrganModel : undefined,
+        realesrganRestoration:
+          engine === 'realesrgan' ? realesrganRestoration : undefined,
       })
 
       if (result.ok) {
@@ -458,6 +463,27 @@ export default function App() {
                     disabled={isRunning}
                     className="rounded-lg border border-white/10 bg-zinc-950/80 px-3 py-2 font-mono text-sm text-white placeholder:text-zinc-600 focus:border-amber-500/50 focus:outline-none"
                   />
+                </label>
+                <label className="flex flex-col gap-1 text-xs text-zinc-400 sm:col-span-2">
+                  Post-upscale restoration
+                  <select
+                    value={realesrganRestoration}
+                    onChange={(e) =>
+                      setRealesrganRestoration(e.target.value as typeof realesrganRestoration)
+                    }
+                    disabled={isRunning}
+                    className="rounded-lg border border-white/10 bg-zinc-950/80 px-3 py-2 text-sm text-white focus:border-amber-500/50 focus:outline-none"
+                  >
+                    <option value="none">None</option>
+                    <option value="subtle">Subtle (grain + mild sharp + deband)</option>
+                    <option value="film">Film (stronger grain)</option>
+                    <option value="depth">Depth (micro-contrast, light grain)</option>
+                  </select>
+                  <span className="text-[11px] leading-snug text-zinc-500">
+                    Neural SR often looks flat; FFmpeg adds gradfun (deband), unsharp (local contrast), and noise
+                    (texture) before encode — a common DIY “restoration” look. True lighting depth still needs
+                    grading or re-lighting.
+                  </span>
                 </label>
               </>
             )}

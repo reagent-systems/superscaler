@@ -25,6 +25,7 @@ interface Window {
       topazModel?: string
       realesrganScale?: 2 | 3 | 4
       realesrganModel?: string
+      realesrganRestoration?: 'none' | 'subtle' | 'film' | 'depth'
     }) => Promise<{
       ok: boolean
       code: number

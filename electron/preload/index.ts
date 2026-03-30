@@ -9,6 +9,7 @@ export type UpscaleFileOptions = {
   topazModel?: string
   realesrganScale?: 2 | 3 | 4
   realesrganModel?: string
+  realesrganRestoration?: 'none' | 'subtle' | 'film' | 'depth'
 }
 
 // --------- Expose some API to the Renderer process ---------

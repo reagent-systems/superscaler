@@ -139,6 +139,7 @@ export function registerUpscaleIpc() {
         topazModel?: string
         realesrganScale?: 2 | 3 | 4
         realesrganModel?: string
+        realesrganRestoration?: 'none' | 'subtle' | 'film' | 'depth'
       },
     ) => {
       const { filePath, width, height, codec = 'hevc', engine, topazModel } = opts
@@ -166,6 +167,7 @@ export function registerUpscaleIpc() {
           model: opts.realesrganModel ?? 'realesrgan-x4plus',
           targetWidth: width ?? null,
           targetHeight: height ?? null,
+          restorationPreset: opts.realesrganRestoration ?? 'none',
           assignActive: assignActiveProcess,
           isAborted: () => pipelineAborted,
         })
